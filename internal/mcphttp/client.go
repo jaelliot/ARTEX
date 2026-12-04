@@ -31,7 +31,16 @@ import (
 const protocolVersion = "2025-11-25"
 const legacySSEProtocolVersion = "2024-11-05"
 
-// ToolName mirrors mcp.ToolName so remote tools share the mcp__server__tool scheme.
+// ValidateServerName keeps the first namespace separator unambiguous, including
+// when a remote tool name begins with an underscore.
+func ValidateServerName(server string) error {
+	if strings.TrimSpace(server) == "" || strings.Contains(server, "__") || strings.HasSuffix(server, "_") {
+		return fmt.Errorf("MCP server name must be nonempty, contain no '__', and not end with '_'")
+	}
+	return nil
+}
+
+// ToolName mirrors mcp.ToolName; connected clients validate the server component.
 func ToolName(server, name string) string { return "mcp__" + server + "__" + name }
 
 type rpcRequest struct {
@@ -105,6 +114,9 @@ func normalizeHeaders(headers map[string]string) (map[string]string, error) {
 // falls back to the 120s default. Analysis servers with minutes-long tool calls
 // raise it per server.
 func New(ctx context.Context, server, url string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
+	if err := ValidateServerName(server); err != nil {
+		return nil, err
+	}
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
@@ -134,6 +146,9 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 // announces a per-session POST /message endpoint, while JSON-RPC responses are
 // delivered asynchronously as SSE message events.
 func NewSSE(ctx context.Context, server, sseURL string, headers map[string]string, insecure bool) (*Client, error) {
+	if err := ValidateServerName(server); err != nil {
+		return nil, err
+	}
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
@@ -143,6 +158,9 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
 	streamCtx, cancel := context.WithCancel(context.Background())
+	// The connection context bounds the handshake, not the established stream.
+	stopHandshake := context.AfterFunc(ctx, cancel)
+	defer stopHandshake()
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {
 		cancel()
@@ -155,6 +173,9 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	resp, err := hc.Do(req)
 	if err != nil {
 		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -167,6 +188,9 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if err != nil {
 		resp.Body.Close()
 		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	c := &Client{
@@ -187,6 +211,10 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
 		return nil, err
+	}
+	if !stopHandshake() {
+		_ = c.Close()
+		return nil, ctx.Err()
 	}
 	return c, nil
 }

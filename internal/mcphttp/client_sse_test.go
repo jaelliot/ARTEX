@@ -3,6 +3,7 @@ package mcphttp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -88,11 +89,14 @@ func TestLegacySSEClientDiscoverAndCall(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := NewSSE(ctx, "test", srv.URL+"/sse", map[string]string{"Authorization ": "Bearer test"}, false)
+	connectCtx, cancelConnect := context.WithCancel(ctx)
+	defer cancelConnect()
+	c, err := NewSSE(connectCtx, "test", srv.URL+"/sse", map[string]string{"Authorization ": "Bearer test"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	cancelConnect() // A completed handshake must not retain its setup deadline.
 	tools, err := c.Tools(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -103,5 +107,51 @@ func TestLegacySSEClientDiscoverAndCall(t *testing.T) {
 	got, err := c.Call(ctx, "echo", map[string]any{"value": "x"})
 	if err != nil || got != "ok" {
 		t.Fatalf("Call() = %q, %v", got, err)
+	}
+}
+
+func TestLegacySSEHandshakeCancellation(t *testing.T) {
+	for _, stage := range []string{"headers", "endpoint"} {
+		t.Run(stage, func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if stage == "endpoint" {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprint(w, ": waiting\n\n")
+					w.(http.Flusher).Flush()
+				}
+				close(started)
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			}))
+			defer srv.Close()
+			defer close(release)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				c, err := NewSSE(ctx, "test", srv.URL, nil, false)
+				if c != nil {
+					_ = c.Close()
+				}
+				done <- err
+			}()
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("fixture was not contacted")
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancellation error = %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("handshake ignored caller cancellation")
+			}
+		})
 	}
 }

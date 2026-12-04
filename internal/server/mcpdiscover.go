@@ -26,6 +26,9 @@ func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 	if _, offline := worker.SocketPath(); offline {
 		return nil, fmt.Errorf("MCP servers are unavailable in offline worker mode")
 	}
+	if err := mcphttp.ValidateServerName(m.Name); err != nil {
+		return nil, err
+	}
 	switch m.Transport {
 	case "stdio":
 		if m.Command == "" {
