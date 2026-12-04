@@ -49,9 +49,10 @@ func main() {
 
 func run() int {
 	var (
-		addr    = flag.String("addr", "127.0.0.1:8787", "HTTP listen address")
-		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable)")
-		proxy   = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		addr        = flag.String("addr", "127.0.0.1:8787", "HTTP listen address")
+		dataDir     = flag.String("data", filepath.Join(config.BaseDir(), "data"), "runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable)")
+		proxy       = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		startPaused = flag.Bool("start-paused", false, "park restored tasks until explicitly resumed")
 	)
 	flag.Parse()
 
@@ -109,7 +110,11 @@ func run() int {
 	if len(trusted) > 0 {
 		log.Printf("[config] trusted proxies: %v", trusted)
 	}
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted))
+	opts := []server.Option{server.WithSecretScrub(), server.WithTrustedProxies(trusted)}
+	if *startPaused {
+		opts = append(opts, server.WithPausedStartup())
+	}
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, opts...)
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),

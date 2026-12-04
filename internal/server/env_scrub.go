@@ -28,3 +28,6 @@ type Option func(*Server)
 // WithSecretScrub makes New drop the startup secrets after reading them, before
 // the MCP discovery goroutine and the task resume loop can spawn children.
 func WithSecretScrub() Option { return func(s *Server) { s.scrubSecrets = true } }
+
+// WithPausedStartup requires explicit admission before any restored task runs.
+func WithPausedStartup() Option { return func(s *Server) { s.startPaused = true } }

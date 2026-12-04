@@ -11,6 +11,7 @@ import (
 	"github.com/Autumn-27/artex/internal/agent"
 	"github.com/Autumn-27/artex/internal/db"
 	"github.com/Autumn-27/artex/internal/traffic"
+	"github.com/Autumn-27/artex/internal/worker"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -251,6 +252,10 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	agent.SetToolResolve(func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
 		rows, err := pg.ListTools()
 		if err != nil {
+			if _, offline := worker.SocketPath(); offline {
+				log.Printf("[tools] failed to read tools table in offline mode: %v", err)
+				return []actool.CoreTool{}
+			}
 			log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
 			return tools
 		}
@@ -260,6 +265,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		}
 		runInfo := agent.RunInfoFrom(ctx)
 		resolve := func(t actool.CoreTool, row *db.Tool) actool.CoreTool {
+			if _, offline := worker.SocketPath(); offline {
+				return meterTool(t, pg, row.Key, agentKey, runInfo)
+			}
 			var schema map[string]any
 			if len(row.Schema) > 0 {
 				_ = json.Unmarshal(row.Schema, &schema)
@@ -270,6 +278,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		for _, t := range tools {
 			row, known := byKey[t.Name()]
 			if !known { // MCP/skill/host tool: no row → untouched
+				if _, offline := worker.SocketPath(); offline && t.Name() != "Bash" {
+					continue
+				}
 				out = append(out, t)
 				continue
 			}

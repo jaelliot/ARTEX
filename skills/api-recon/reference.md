@@ -290,7 +290,7 @@ grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
 When the server validates sessions step by step (signed cookies that cannot be forged, server-rendered menus that cannot be stubbed), runtime gets stuck at the shell. Expected behavior:
 
 - **Static is enough for endpoint enumeration** — module paths are in the code
-- If authorization allows, run the same harness with a **real session**: `forward: true`, no neutralize needed, capturing real methods/params/responses
+- Keep these reference templates limited to credential-free local mocks, as required by `SKILL.md`. Do not pass real session cookies or browser-storage secrets to the unadapted harness. An authenticated workflow requires a separately reviewed implementation that binds requests, redirects and injected state to the exact approved origin.
 
 ---
 

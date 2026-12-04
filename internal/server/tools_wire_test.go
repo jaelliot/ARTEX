@@ -7,6 +7,7 @@ import (
 
 	"github.com/Autumn-27/artex/internal/agent"
 	"github.com/Autumn-27/artex/internal/db"
+	"github.com/Autumn-27/artex/internal/worker"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -16,6 +17,60 @@ func names(tools []actool.CoreTool) map[string]actool.CoreTool {
 		m[t.Name()] = t
 	}
 	return m
+}
+
+func TestWireToolsOfflineUsesBindingsAndFailsClosed(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		t.Skipf("no database config (%v)", err)
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pg.Close()
+	t.Setenv(worker.SocketEnv, "/unused.sock")
+	wireTools(pg, nil)
+	t.Cleanup(func() { agent.SetToolResolve(nil) })
+	row, err := pg.GetTool("record_fact")
+	if err != nil || row == nil {
+		t.Fatalf("record_fact catalog row: %v", err)
+	}
+	defer func() {
+		_ = pg.SeedTool(row.Key, row.Description, row.Schema, mustJSON(row.Agents))
+		_ = pg.UpdateTool(row.Key, row.Description, row.Schema, mustJSON(row.Agents), row.Enabled)
+	}()
+	var schema map[string]any
+	if err := json.Unmarshal(row.Schema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	schema["properties"].(map[string]any)["confidence"].(map[string]any)["default"] = "observed"
+	if err := pg.UpdateTool(row.Key, "fixture override", mustJSON(schema), mustJSON([]string{"worker"}), true); err != nil {
+		t.Fatal(err)
+	}
+	base := agent.NewToolSet(nil, "").WorkerTools()
+	resolved := names(agent.ToolResolve()(context.Background(), "worker", base))
+	if got := resolved["record_fact"]; got == nil || got.Description() == "fixture override" {
+		t.Fatal("offline tool used the catalog's unreviewed overrides")
+	}
+	if _, ok := names(agent.ToolResolve()(context.Background(), "planner", base))["record_fact"]; ok {
+		t.Fatal("offline mode ignored agent bindings")
+	}
+	if _, err := pg.Exec(`DELETE FROM tools WHERE key='record_fact'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := names(agent.ToolResolve()(context.Background(), "worker", base))["record_fact"]; ok {
+		t.Fatal("missing catalog row allowed a task tool")
+	}
+	closed, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wireTools(closed, nil)
+	closed.Close()
+	if got := agent.ToolResolve()(context.Background(), "worker", base); len(got) != 0 {
+		t.Fatalf("catalog failure retained %d tools", len(got))
+	}
 }
 
 // TestWireTools verifies end-to-end against the live dev PG: wireTools seeds the

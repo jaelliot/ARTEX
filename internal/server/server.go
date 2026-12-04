@@ -48,6 +48,7 @@ type Server struct {
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
+	startPaused  bool
 
 	setupMu    sync.Mutex
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
@@ -276,22 +277,36 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
 	// seeded browser MCP on first run). Async so it never blocks startup.
-	go s.discoverEmptyMCPsOnStartup()
-	s.restoreTaskRuntimes()
-	go s.reconcileConcurrency()
+	if _, offline := worker.SocketPath(); !offline {
+		go s.discoverEmptyMCPsOnStartup()
+	}
+	s.wireInterceptReviewer()
+	if err := s.restoreTaskRuntimes(); err != nil {
+		log.Fatalf("restore task runtimes: %v", err)
+	}
+	if !s.startPaused {
+		go s.reconcileConcurrency()
+	}
 	s.startTaskArchiveWorker()
-	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
 	return s
 }
 
 // Restored deadline and worker loops must inherit the same context as new tasks,
 // including the side-question checkpoint publisher installed during startup.
-func (s *Server) restoreTaskRuntimes() {
+func (s *Server) restoreTaskRuntimes() error {
 	m := s.m
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
 		lifecycle := t.lifecycleSnapshot()
+		if s.startPaused && !isTerminalStatus(lifecycle.Status) {
+			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
+			if !lifecycle.Paused {
+				if err := m.ApplyTaskPause(t.ID); err != nil {
+					return fmt.Errorf("pause restored task %s: %w", t.ID, err)
+				}
+			}
+		}
 		// clear stale 'running' intents from a prior crash/restart (no live worker
 		// owns them) so they re-claim instead of spinning forever in the UI.
 		if n, _ := t.Store.ResetRunningIntents(); n > 0 {
@@ -302,7 +317,7 @@ func (s *Server) restoreTaskRuntimes() {
 		}
 		// Task-level timeout: start a deadline coordinator for every non-terminal task with a timeout, independent of the planner/worker
 		// loop — inactive tasks also get wrapped up on time after a restart (an already-passed deadline runs the wrap-up sequence immediately).
-		if !isTerminalStatus(lifecycle.Status) {
+		if !s.startPaused && !isTerminalStatus(lifecycle.Status) {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
@@ -312,10 +327,11 @@ func (s *Server) restoreTaskRuntimes() {
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		if !s.startPaused && !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
 			s.engine.Run(s.ctx, t)
 		}
 	}
+	return nil
 }
 
 // agentMaxTurns returns the configured max_turns for an agent key (0 = unlimited,
