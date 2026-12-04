@@ -76,7 +76,18 @@ type streamRow struct {
 }
 
 func (s *sink) WebSocketStart(f *mproxy.Flow) { s.startStream(f, "websocket") }
-func (s *sink) SSEStart(f *mproxy.Flow)       { s.startStream(f, "sse") }
+func (s *sink) SSEStart(f *mproxy.Flow) {
+	s.startStream(f, "sse")
+	// The dependency omits SSEEnd on some terminal read/write paths.
+	go func() {
+		select {
+		case <-f.Done():
+			s.SSEEnd(f)
+		case <-s.t.closed:
+			s.streams.Delete(f)
+		}
+	}()
+}
 
 func (s *sink) WebSocketMessage(f *mproxy.Flow) {
 	st := s.stream(f)

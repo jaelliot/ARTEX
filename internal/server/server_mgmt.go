@@ -25,6 +25,7 @@ import (
 
 	"github.com/Autumn-27/artex/internal/agent"
 	"github.com/Autumn-27/artex/internal/db"
+	"github.com/Autumn-27/artex/internal/mcphttp"
 	"github.com/Autumn-27/artex/internal/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
@@ -964,6 +965,10 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	var m db.MCPServer
 	if err := decode(r, &m); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := mcphttp.ValidateServerName(m.Name); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
